@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Shadow - Obstacles & Sanctuary</title>
+    <style>
+        :root { --bg-color: #050508; --gate-color: #00ffcc; --safe-color: #0088ff; }
+        body { margin: 0; background: var(--bg-color); color: #fff; font-family: 'Courier New', Courier, monospace; overflow: hidden; }
+        #game-container { position: relative; width: 100vw; height: 100vh; }
+        #ui-layer { position: absolute; top: 20px; left: 20px; z-index: 1000; pointer-events: none; }
+        .stat { font-size: 20px; margin-bottom: 5px; text-shadow: 2px 2px #000; letter-spacing: 2px; }
+
+        /* 中央の安全地帯 */
+        #sanctuary {
+            position: absolute; top: 50%; left: 50%;
+            width: 100px; height: 100px;
+            background: radial-gradient(circle, rgba(0, 136, 255, 0.2) 0%, transparent 70%);
+            border: 1px dashed var(--safe-color); border-radius: 50%;
+            transform: translate(-50%, -50%); z-index: 1;
+        }
+
+        #countdown {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 8rem; font-weight: bold; color: #fff; z-index: 3000;
+            text-shadow: 0 0 20px rgba(255,255,255,0.5); pointer-events: none; display: none;
+        }
+
+        /* 障害物（壁） */
+        .obstacle {
+            position: absolute; background: #222;
+            border: 2px solid #444; box-sizing: border-box; z-index: 10;
+        }
+
+        #gate {
+            position: absolute; right: 50px; bottom: 50px;
+            width: 80px; height: 80px; background: var(--gate-color);
+            filter: blur(20px); border-radius: 50%;
+            animation: pulse 1.5s infinite; z-index: 2;
+        }
+        @keyframes pulse { 0%, 100% { opacity: 0.5; transform: scale(1); } 50% { opacity: 1; transform: scale(1.3); } }
+
+        #player {
+            position: absolute; width: 40px; height: 38px;
+            background: #000; border-radius: 50% 50% 30% 30%;
+            z-index: 100; pointer-events: none;
+            box-shadow: 0 0 15px rgba(0,0,0,0.8);
+        }
+        #player::before, #player::after {
+            content: ''; position: absolute; width: 6px; height: 6px;
+            background: #fff; border-radius: 50%; top: 12px;
+        }
+        #player::before { left: 10px; } #player::after { right: 10px; }
+
+        .searchlight {
+            position: absolute;
+            background: radial-gradient(circle, rgba(255,255,200,0.35) 0%, transparent 70%);
+            border-radius: 50%; pointer-events: none; z-index: 50;
+        }
+
+        .overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; justify-content: center;
+            align-items: center; z-index: 2000; backdrop-filter: blur(15px);
+            background: rgba(0,0,0,0.85);
+        }
+        h1 { font-size: 4rem; letter-spacing: 15px; margin-bottom: 10px; text-align: center; }
+        .hint { font-size: 1.2rem; color: #aaa; animation: flash 1.5s infinite; letter-spacing: 2px; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="ui-layer">
+        <div class="stat">LEVEL: <span id="lvl-val">1</span></div>
+        <div class="stat">SCORE: <span id="score-val">0</span></div>
+    </div>
+    <div id="sanctuary"></div>
+    <div id="countdown"></div>
+    <div id="gate"></div>
+    <div id="player"></div>
+    <div id="lights-container"></div>
+
+    <div class="obstacle" style="top: 20%; left: 20%; width: 100px; height: 100px;"></div>
+    <div class="obstacle" style="top: 20%; right: 25%; width: 150px; height: 50px;"></div>
+    <div class="obstacle" style="bottom: 25%; left: 30%; width: 80px; height: 150px;"></div>
+    <div class="obstacle" style="bottom: 40%; right: 15%; width: 100px; height: 100px;"></div>
+</div>
+
+<div id="menu" class="overlay">
+    <h1 id="menu-title">SHADOW</h1>
+    <div class="hint" id="menu-hint">PRESS [ SPACE ] TO START</div>
+</div>
+
+<script>
+    const playerEl = document.getElementById('player');
+    const lightsContainer = document.getElementById('lights-container');
+    const obstacles = document.querySelectorAll('.obstacle');
+    const gate = document.getElementById('gate');
+    const menu = document.getElementById('menu');
+    const countdownEl = document.getElementById('countdown');
+    
+    let state = 'MENU';
+    let level = 1;
+    let totalScore = 0;
+    
+    let pX = window.innerWidth / 2;
+    let pY = window.innerHeight / 2;
+    let lights = [];
+
+    const SAFE_RADIUS = 150;
+
+    window.addEventListener('keydown', e => {
+        if (e.code === 'Space') {
+            if (state !== 'PLAYING' && state !== 'COUNTDOWN') {
+                if (state === 'GAMEOVER') {
+                    level = 1;
+                    totalScore = 0;
+                    document.getElementById('score-val').innerText = totalScore;
+                }
+                document.body.requestPointerLock();
+                startCountdown();
+            }
+        }
+    });
+
+    document.addEventListener('mousemove', e => {
+        if (state === 'PLAYING') {
+            const nextX = pX + e.movementX;
+            const nextY = pY + e.movementY;
+
+            // 障害物との当たり判定（移動制限）
+            let canMoveX = true;
+            let canMoveY = true;
+
+            obstacles.forEach(obs => {
+                const r = obs.getBoundingClientRect();
+                // X方向のチェック
+                if (nextX > r.left - 15 && nextX < r.right + 15 && pY > r.top - 15 && pY < r.bottom + 15) {
+                    canMoveX = false;
+                }
+                // Y方向のチェック
+                if (pX > r.left - 15 && pX < r.right + 15 && nextY > r.top - 15 && nextY < r.bottom + 15) {
+                    canMoveY = false;
+                }
+            });
+
+            if (canMoveX) pX = Math.max(20, Math.min(window.innerWidth - 20, nextX));
+            if (canMoveY) pY = Math.max(20, Math.min(window.innerHeight - 20, nextY));
+        }
+    });
+
+    function getSafeRandomPos() {
+        let rx, ry;
+        while (true) {
+            rx = Math.random() * window.innerWidth;
+            ry = Math.random() * window.innerHeight;
+            const dx = rx - window.innerWidth / 2;
+            const dy = ry - window.innerHeight / 2;
+            if (Math.sqrt(dx*dx + dy*dy) > SAFE_RADIUS) break;
+        }
+        return { x: rx, y: ry };
+    }
+
+    function createLights() {
+        lightsContainer.innerHTML = '';
+        lights = [];
+        const num = Math.min(2 + level, 12); 
+        for (let i = 0; i < num; i++) {
+            const el = document.createElement('div');
+            el.className = 'searchlight';
+            lightsContainer.appendChild(el);
+            const startPos = getSafeRandomPos();
+            const targetPos = getSafeRandomPos();
+            const baseSize = 160 + Math.random() * 60;
+            lights.push({
+                el: el, x: startPos.x, y: startPos.y, tx: targetPos.x, ty: targetPos.y,
+                speed: 0.01 + (level * 0.005) + (Math.random() * 0.02),
+                size: baseSize, baseSize: baseSize, pulseOffset: Math.random() * Math.PI * 2
+            });
+        }
+    }
+
+    function startCountdown() {
+        state = 'COUNTDOWN';
+        menu.style.display = 'none';
+        countdownEl.style.display = 'block';
+        pX = window.innerWidth / 2;
+        pY = window.innerHeight / 2;
+        updatePlayerPosition();
+        createLights();
+        let count = 3;
+        countdownEl.innerText = count;
+        const timer = setInterval(() => {
+            count--;
+            if (count > 0) countdownEl.innerText = count;
+            else if (count === 0) countdownEl.innerText = 'GO!';
+            else { clearInterval(timer); countdownEl.style.display = 'none'; state = 'PLAYING'; }
+        }, 1000);
+    }
+
+    function updatePlayerPosition() {
+        playerEl.style.left = (pX - 20) + 'px';
+        playerEl.style.top = (pY - 19) + 'px';
+    }
+
+    function update() {
+        if (state === 'PLAYING' || state === 'COUNTDOWN') {
+            lights.forEach(l => {
+                l.x += (l.tx - l.x) * l.speed;
+                l.y += (l.ty - l.y) * l.speed;
+                l.pulseOffset += 0.03;
+                l.size = l.baseSize + Math.sin(l.pulseOffset) * 20;
+                l.el.style.width = l.size + 'px';
+                l.el.style.height = l.size + 'px';
+                l.el.style.left = (l.x - l.size / 2) + 'px';
+                l.el.style.top = (l.y - l.size / 2) + 'px';
+
+                if (Math.abs(l.tx - l.x) < 10 && Math.abs(l.ty - l.y) < 10) {
+                    const nextPos = getSafeRandomPos();
+                    l.tx = nextPos.x; l.ty = nextPos.y;
+                }
+
+                if (state === 'PLAYING') {
+                    const dist = Math.sqrt(Math.pow(pX - l.x, 2) + Math.pow(pY - l.y, 2));
+                    // 安全地帯（中央）にいるか判定
+                    const dx = pX - window.innerWidth / 2;
+                    const dy = pY - window.innerHeight / 2;
+                    const inSanctuary = Math.sqrt(dx*dx + dy*dy) < 50;
+
+                    if (dist < (l.size * 0.4) && !inSanctuary) gameOver();
+                }
+            });
+
+            if (state === 'PLAYING') {
+                updatePlayerPosition();
+                const gR = gate.getBoundingClientRect();
+                if (pX > gR.left && pX < gR.right && pY > gR.top && pY < gR.bottom) levelClear();
+            }
+        }
+        requestAnimationFrame(update);
+    }
+
+    function levelClear() {
+        state = 'CLEAR';
+        level++;
+        totalScore += 1000;
+        document.getElementById('score-val').innerText = totalScore;
+        document.getElementById('lvl-val').innerText = level;
+        document.exitPointerLock();
+        showMenu("LEVEL CLEAR", "var(--gate-color)", "PRESS [ SPACE ] FOR NEXT LEVEL");
+    }
+
+    function gameOver() {
+        state = 'GAMEOVER';
+        document.exitPointerLock();
+        showMenu("CAUGHT", "#ff4d4d", "PRESS [ SPACE ] TO RETRY");
+    }
+
+    function showMenu(title, color, hint) {
+        const mt = document.getElementById('menu-title');
+        const mh = document.getElementById('menu-hint');
+        mt.innerText = title; mt.style.color = color; mh.innerText = hint;
+        menu.style.display = 'flex';
+    }
+
+    update();
+</script>
+</body>
+</html>
